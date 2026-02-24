@@ -16,6 +16,9 @@ from kubernetes import config as k8s_config
 from mcp.server.fastmcp import FastMCP
 
 from kubeflow.trainer import TrainerClient
+from kubeflow.trainer.constants import constants as trainer_constants
+
+from kubeflow_mcp.tools._client_utils import create_trainer_client
 
 
 def _load_kube_config() -> None:
@@ -23,11 +26,13 @@ def _load_kube_config() -> None:
     k8s_config.load_kube_config()
 
 
-def get_training_logs_impl(job_id: str, namespace: str = "default") -> Dict[str, Any]:
+def get_training_logs_impl(
+    job_id: str, namespace: str = "default", step: str = "node-0"
+) -> Dict[str, Any]:
     """Implementation for get_training_logs MCP tool."""
-    client = TrainerClient()
+    client = create_trainer_client(namespace=namespace)
     try:
-        logs = client.get_job_logs(name=job_id, namespace=namespace)
+        logs = client.get_job_logs(name=job_id, step=step, follow=False)
     except Exception as exc:  # pragma: no cover - defensive
         return {
             "job_id": job_id,
@@ -93,27 +98,20 @@ def wait_for_completion_impl(
     timeout_seconds: int = 3600,
 ) -> Dict[str, Any]:
     """Implementation for wait_for_completion MCP tool."""
-    client = TrainerClient()
-    try:
-        # The exact signature may differ; this is a best-effort wrapper.
-        status = client.wait_for_job_status(
-            name=job_id,
-            namespace=namespace,
-            timeout_seconds=timeout_seconds,
-        )
-    except Exception as exc:  # pragma: no cover - defensive
-        return {
-            "job_id": job_id,
-            "namespace": namespace,
-            "completed": False,
-            "error": str(exc),
-        }
+    client = create_trainer_client(namespace=namespace)
+    # wait_for_job_status uses timeout (not timeout_seconds) and status set
+
+    job = client.wait_for_job_status(
+        name=job_id,
+        status={trainer_constants.TRAINJOB_COMPLETE},
+        timeout=timeout_seconds,
+    )
 
     return {
         "job_id": job_id,
         "namespace": namespace,
         "completed": True,
-        "status": getattr(status, "phase", getattr(status, "status", None)),
+        "status": getattr(job, "status", None),
     }
 
 
@@ -121,9 +119,17 @@ def register_tools(server: FastMCP) -> None:
     """Register all monitoring tools with the MCP server."""
 
     @server.tool()
-    def get_training_logs(job_id: str, namespace: str = "default") -> Dict[str, Any]:
-        """Get logs for a specific training job."""
-        return get_training_logs_impl(job_id=job_id, namespace=namespace)
+    def get_training_logs(
+        job_id: str, namespace: str = "default", step: str = "node-0"
+    ) -> Dict[str, Any]:
+        """Get logs for a specific training job.
+
+        Args:
+            job_id: Name of the training job
+            namespace: Kubernetes namespace
+            step: Step name (e.g., 'node-0', 'dataset-initializer'). Defaults to 'node-0'
+        """
+        return get_training_logs_impl(job_id=job_id, namespace=namespace, step=step)
 
     @server.tool()
     def get_job_events(job_id: str, namespace: str = "default") -> Dict[str, Any]:

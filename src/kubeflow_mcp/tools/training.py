@@ -11,7 +11,7 @@ All tools construct SDK objects and call TrainerClient.train().
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 
 from mcp.server.fastmcp import FastMCP
 
@@ -27,6 +27,8 @@ from kubeflow.trainer import (
     TrainerClient,
 )
 from kubeflow.trainer.options import Name
+
+from kubeflow_mcp.tools._client_utils import create_trainer_client
 
 
 def fine_tune_impl(
@@ -44,7 +46,7 @@ def fine_tune_impl(
     This follows the example in KEP-936: it uses BuiltinTrainer + TorchTuneConfig
     and HuggingFace initializers.
     """
-    client = TrainerClient()
+    client = create_trainer_client(namespace=namespace)
 
     peft_config = None
     if peft_method == "lora":
@@ -89,9 +91,48 @@ def fine_tune_impl(
     }
 
 
+def _script_code_to_callable(script_code: str) -> Callable:
+    """Convert Python source code string to a Callable function.
+
+    This follows the mentor's guidance: accept script_code: str, use importlib
+    to create a Callable, then pass to SDK's CustomTrainer.
+
+    Args:
+        script_code: Python source code as a string. Must define a function.
+
+    Returns:
+        A callable function object.
+
+    Raises:
+        ValueError: If script_code doesn't define a function or compilation fails.
+    """
+    # Compile the script code
+    try:
+        code_obj = compile(script_code, "<string>", "exec")
+    except SyntaxError as e:
+        raise ValueError(f"Invalid Python syntax in script_code: {e}") from e
+
+    # Execute in a new namespace to capture the function
+    namespace: Dict[str, Any] = {}
+    exec(code_obj, namespace)
+
+    # Find the first callable that's not a builtin
+    func = None
+    for name, obj in namespace.items():
+        if callable(obj) and not isinstance(obj, type) and not name.startswith("__"):
+            func = obj
+            break
+
+    if func is None:
+        raise ValueError(
+            "script_code must define at least one function. No callable found."
+        )
+
+    return func
+
+
 def run_custom_training_impl(
-    module_path: str,
-    func_name: str,
+    script_code: str,
     func_args: Dict[str, Any] | None = None,
     num_nodes: int = 1,
     gpus_per_node: int = 1,
@@ -99,19 +140,28 @@ def run_custom_training_impl(
 ) -> Dict[str, Any]:
     """Implementation for run_custom_training MCP tool.
 
-    For security reasons we avoid executing arbitrary script code. Instead we
-    expect a Python module path and function name that are importable in the
-    training image. The MCP layer simply forwards this configuration to the
-    Kubeflow Trainer SDK.
+    Accepts Python source code as a string, converts it to a Callable using
+    importlib/compile pattern, then passes to SDK's CustomTrainer.
+
+    This aligns with MCP best practices (stateless, schema-first) and keeps
+    code visible to LLMs.
     """
     func_args = func_args or {}
-    client = TrainerClient()
+    client = create_trainer_client(namespace=namespace)
 
-    # The CustomTrainer will resolve the function inside the container image
-    # based on module_path and func_name. The exact behavior depends on the
-    # Trainer implementation; here we only pass through configuration.
+    try:
+        # Convert script_code string to Callable
+        train_func = _script_code_to_callable(script_code)
+    except ValueError as e:
+        return {
+            "success": False,
+            "error": str(e),
+            "namespace": namespace,
+        }
+
+    # Pass Callable to CustomTrainer (SDK expects Callable, not string)
     trainer = CustomTrainer(
-        func=f"{module_path}:{func_name}",
+        func=train_func,
         func_args=func_args,
         num_nodes=num_nodes,
         resources_per_node={"nvidia.com/gpu": gpus_per_node},
@@ -123,16 +173,12 @@ def run_custom_training_impl(
         return {
             "success": False,
             "error": str(exc),
-            "module_path": module_path,
-            "func_name": func_name,
             "namespace": namespace,
         }
 
     return {
         "success": True,
         "job_id": job_name,
-        "module_path": module_path,
-        "func_name": func_name,
         "namespace": namespace,
     }
 
@@ -148,7 +194,7 @@ def run_container_job_impl(
     This uses CustomTrainerContainer with the provided image and resource
     configuration.
     """
-    client = TrainerClient()
+    client = create_trainer_client(namespace=namespace)
 
     trainer = CustomTrainerContainer(
         image=image,
@@ -202,8 +248,7 @@ def register_tools(server: FastMCP) -> None:
 
     @server.tool()
     def run_custom_training(
-        module_path: str,
-        func_name: str,
+        script_code: str,
         func_args: Dict[str, Any] | None = None,
         num_nodes: int = 1,
         gpus_per_node: int = 1,
@@ -211,15 +256,14 @@ def register_tools(server: FastMCP) -> None:
     ) -> Dict[str, Any]:
         """Run a custom training function using CustomTrainer.
 
-        The training function is identified by a Python module path and
-        function name, e.g.:
+        Accepts Python source code as a string. The code should define a
+        training function that will be executed on the cluster.
 
-        - module_path: \"my_project.training\"
-        - func_name: \"train_fn\"
+        Example:
+            script_code: \"def train(learning_rate): ...\"
         """
         return run_custom_training_impl(
-            module_path=module_path,
-            func_name=func_name,
+            script_code=script_code,
             func_args=func_args,
             num_nodes=num_nodes,
             gpus_per_node=gpus_per_node,

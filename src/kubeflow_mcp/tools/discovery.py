@@ -19,6 +19,8 @@ from mcp.server.fastmcp import FastMCP
 
 from kubeflow.trainer import TrainerClient
 
+from kubeflow_mcp.tools._client_utils import create_trainer_client
+
 
 def _load_kube_config() -> None:
     """Load Kubernetes configuration if possible.
@@ -89,9 +91,9 @@ def get_cluster_resources_impl(namespace: str = "default") -> Dict[str, Any]:
 
 def list_training_jobs_impl(namespace: str = "default") -> Dict[str, Any]:
     """Implementation for list_training_jobs MCP tool."""
-    client = TrainerClient()
+    client = create_trainer_client(namespace=namespace)
     try:
-        jobs = client.list_jobs(namespace=namespace)
+        jobs = client.list_jobs()
     except Exception as exc:  # pragma: no cover - defensive
         return {
             "namespace": namespace,
@@ -121,9 +123,9 @@ def list_training_jobs_impl(namespace: str = "default") -> Dict[str, Any]:
 
 def get_training_job_impl(job_id: str, namespace: str = "default") -> Dict[str, Any]:
     """Implementation for get_training_job MCP tool."""
-    client = TrainerClient()
+    client = create_trainer_client(namespace=namespace)
     try:
-        job = client.get_job(name=job_id, namespace=namespace)
+        job = client.get_job(name=job_id)
     except Exception as exc:  # pragma: no cover - defensive
         return {
             "job_id": job_id,
@@ -149,7 +151,7 @@ def get_training_job_impl(job_id: str, namespace: str = "default") -> Dict[str, 
 
 def list_training_runtimes_impl() -> Dict[str, Any]:
     """Implementation for list_training_runtimes MCP tool."""
-    client = TrainerClient()
+    client = TrainerClient()  # Runtimes are cluster-scoped, no namespace needed
     try:
         runtimes = client.list_runtimes()
     except Exception as exc:  # pragma: no cover - defensive

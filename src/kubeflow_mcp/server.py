@@ -11,7 +11,7 @@ This server exposes a set of MCP tools that wrap the Kubeflow Trainer SDK
 
 from mcp.server.fastmcp import FastMCP
 
-from kubeflow_mcp.tools import discovery, lifecycle, monitoring, training
+from kubeflow_mcp.tools import discovery, lifecycle, monitoring, planning, training
 
 
 MCP_NAME = "kubeflow-mcp"
@@ -21,9 +21,10 @@ Kubeflow MCP Server - AI Model Training on Kubernetes
 
 WORKFLOW: Fine-Tuning (BuiltinTrainer)
 1. get_cluster_resources() → Check GPU availability
-2. fine_tune(model, dataset, ...) → Submit training job
-3. get_training_job(job_id) → Inspect job status
-4. get_training_logs(job_id) → View training logs
+2. estimate_resources(model, peft_method) → Estimate memory needs
+3. fine_tune(model, dataset, ...) → Submit training job
+4. get_training_job(job_id) → Inspect job status
+5. get_training_logs(job_id) → View training logs
 
 WORKFLOW: Custom Training (CustomTrainer)
 1. get_cluster_resources() → Check GPU availability
@@ -45,6 +46,7 @@ def create_server() -> FastMCP:
 
     # Register all tool groups
     discovery.register_tools(server)
+    planning.register_tools(server)
     training.register_tools(server)
     monitoring.register_tools(server)
     lifecycle.register_tools(server)

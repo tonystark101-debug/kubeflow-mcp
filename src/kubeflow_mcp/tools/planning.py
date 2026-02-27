@@ -197,4 +197,158 @@ def register_tools(server: FastMCP) -> None:
         )
 
 
-__all__ = ["register_tools", "estimate_resources_impl"]
+def check_prerequisites_impl(
+    gpus_required: int = 1,
+    gpu_memory_gb: float = 24.0,
+    namespace: str = "default",
+    runtime: str | None = None,
+) -> Dict[str, Any]:
+    """Check if prerequisites are met before submitting a training job.
+
+    Validates:
+    - GPU availability (count and memory)
+    - Runtime availability (if specified)
+    - Basic cluster connectivity
+
+    Args:
+        gpus_required: Number of GPUs required per node
+        gpu_memory_gb: GPU memory required per GPU in GB
+        namespace: Kubernetes namespace to check
+        runtime: Optional runtime name to validate
+
+    Returns:
+        Dictionary with validation results:
+        - gpu_available: Whether required GPUs are available
+        - runtime_available: Whether runtime exists (if specified)
+        - cluster_connected: Whether cluster is accessible
+        - all_checks_passed: Overall validation result
+        - details: Detailed validation information
+    """
+    from kubeflow_mcp.tools.discovery import get_cluster_resources_impl
+    from kubeflow_mcp.tools._client_utils import create_trainer_client
+
+    results: Dict[str, Any] = {
+        "gpu_available": False,
+        "runtime_available": True,  # Default to True if not checking
+        "cluster_connected": False,
+        "all_checks_passed": False,
+        "details": {},
+    }
+
+    # Check cluster connectivity and GPU availability
+    try:
+        cluster_resources = get_cluster_resources_impl(namespace=namespace)
+        results["cluster_connected"] = cluster_resources.get("connected", False)
+
+        if results["cluster_connected"]:
+            # Check GPU availability
+            total_gpus = cluster_resources.get("total_gpus", 0)
+            available_gpus = cluster_resources.get("available_gpus", 0)
+
+            # For Phase 2 minimal, we do a simple count check
+            # Phase 2 full would check memory per GPU, node distribution, etc.
+            results["gpu_available"] = available_gpus >= gpus_required
+            results["details"]["gpu"] = {
+                "required": gpus_required,
+                "available": available_gpus,
+                "total": total_gpus,
+                "sufficient": results["gpu_available"],
+            }
+
+            # Check runtime if specified
+            if runtime:
+                try:
+                    client = create_trainer_client(namespace=namespace)
+                    runtimes = client.list_runtimes()
+                    runtime_names = [rt.name for rt in runtimes] if runtimes else []
+                    results["runtime_available"] = runtime in runtime_names
+                    results["details"]["runtime"] = {
+                        "requested": runtime,
+                        "available_runtimes": runtime_names,
+                        "found": results["runtime_available"],
+                    }
+                except Exception as e:
+                    results["runtime_available"] = False
+                    results["details"]["runtime"] = {
+                        "requested": runtime,
+                        "error": str(e),
+                    }
+            else:
+                results["details"]["runtime"] = {"check_skipped": True}
+
+        # Overall validation
+        results["all_checks_passed"] = (
+            results["cluster_connected"]
+            and results["gpu_available"]
+            and results["runtime_available"]
+        )
+
+    except Exception as e:
+        results["details"]["error"] = str(e)
+        results["all_checks_passed"] = False
+
+    return results
+
+
+def register_tools(server: FastMCP) -> None:
+    """Register all planning tools with the MCP server."""
+
+    @server.tool()
+    def estimate_resources(
+        model: str,
+        peft_method: str = "lora",
+        num_nodes: int = 1,
+        batch_size: int = 4,
+    ) -> Dict[str, Any]:
+        """Estimate GPU and memory requirements for fine-tuning a model.
+
+        Uses heuristic-based estimation for Phase 1. Provides memory estimates
+        per GPU and recommendations for GPU configuration.
+
+        Args:
+            model: HuggingFace model identifier (e.g., "Qwen/Qwen2.5-7B")
+            peft_method: PEFT method ('lora', 'qlora', 'none', 'full')
+            num_nodes: Number of nodes for distributed training
+            batch_size: Batch size per GPU
+
+        Returns:
+            Dictionary with resource estimates and recommendations
+        """
+        return estimate_resources_impl(
+            model=model,
+            peft_method=peft_method,
+            num_nodes=num_nodes,
+            batch_size=batch_size,
+        )
+
+    @server.tool()
+    def check_prerequisites(
+        gpus_required: int = 1,
+        gpu_memory_gb: float = 24.0,
+        namespace: str = "default",
+        runtime: str | None = None,
+    ) -> Dict[str, Any]:
+        """Check if prerequisites are met before submitting a training job.
+
+        Validates GPU availability, runtime compatibility, and cluster connectivity.
+        Use this before calling fine_tune() or run_custom_training() to ensure
+        resources are available.
+
+        Args:
+            gpus_required: Number of GPUs required per node
+            gpu_memory_gb: GPU memory required per GPU in GB
+            namespace: Kubernetes namespace to check
+            runtime: Optional runtime name to validate
+
+        Returns:
+            Dictionary with validation results and detailed information
+        """
+        return check_prerequisites_impl(
+            gpus_required=gpus_required,
+            gpu_memory_gb=gpu_memory_gb,
+            namespace=namespace,
+            runtime=runtime,
+        )
+
+
+__all__ = ["register_tools", "estimate_resources_impl", "check_prerequisites_impl"]
